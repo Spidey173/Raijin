@@ -2,12 +2,13 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from logging import LogRecord
 from uuid import uuid4
 
-from fastapi import Request
+from fastapi import Request, Response
 
 job_id_context: ContextVar[str | None] = ContextVar("job_id", default=None)
 request_id_context: ContextVar[str | None] = ContextVar("request_id", default="system")
@@ -47,7 +48,9 @@ def configure_logging() -> None:
     logging.getLogger("uvicorn.access").disabled = True
 
 
-async def bind_request_context(request: Request, call_next):
+async def bind_request_context(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
     supplied_request_id = request.headers.get("X-Request-ID", "").strip()
     request_id = supplied_request_id[:128] if supplied_request_id else str(uuid4())
     request_token = request_id_context.set(request_id)

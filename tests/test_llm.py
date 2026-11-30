@@ -1,12 +1,17 @@
 from unittest.mock import patch, MagicMock
 import json
+import pytest
 from app.services.llm import (
     classify_categories_batch,
     generate_job_summary,
     clean_json_response,
     get_active_provider,
     _call_groq,
+    _call_google,
     _call_anthropic,
+    _call_openai,
+    call_llm_api_with_retry,
+    is_valid_key,
     RetryableLLMError,
 )
 from app.config import settings
@@ -132,3 +137,88 @@ def test_call_anthropic_mocked():
         with patch("requests.post", return_value=mock_resp):
             res = _call_anthropic("test prompt", response_json=True)
             assert res == "{\"status\": \"ok\"}"
+
+
+@pytest.mark.parametrize(
+    ("key_name", "expected_provider"),
+    [
+        (None, "mock"),
+        ("GROQ_API_KEY", "groq"),
+        ("GEMINI_API_KEY", "google"),
+        ("ANTHROPIC_API_KEY", "anthropic"),
+        ("OPENAI_API_KEY", "openai"),
+    ],
+)
+def test_auto_provider_detection_uses_first_configured_key(monkeypatch, key_name, expected_provider):
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "auto")
+    for provider_key in ("GROQ_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setattr(settings, provider_key, "")
+    if key_name:
+        monkeypatch.setattr(settings, key_name, "valid-provider-key-123")
+    assert get_active_provider() == expected_provider
+
+
+@pytest.mark.parametrize("key", ["your_groq_api_key_here", "placeholder", "api_key_here", "short"])
+def test_placeholder_or_short_api_keys_are_rejected(key):
+    assert is_valid_key(key) is False
+
+
+def test_google_provider_parses_text_response(monkeypatch):
+    response = MagicMock()
+    response.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]
+    }
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "valid-gemini-key-123")
+    with patch("app.services.llm.requests.post", return_value=response) as post:
+        result = _call_google("prompt", response_json=True)
+    assert result == '{"ok": true}'
+    assert post.call_args.kwargs["timeout"] == settings.LLM_TIMEOUT_SECONDS
+
+
+def test_openai_provider_parses_chat_response(monkeypatch):
+    response = MagicMock()
+    response.json.return_value = {"choices": [{"message": {"content": "valid output"}}]}
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "valid-openai-key-123")
+    with patch("app.services.llm.requests.post", return_value=response) as post:
+        result = _call_openai("prompt", response_json=False)
+    assert result == "valid output"
+    assert "response_format" not in post.call_args.kwargs["json"]
+
+
+def test_retryable_provider_error_retries_then_succeeds():
+    with (
+        patch("app.services.llm.get_active_provider", return_value="groq"),
+        patch("app.services.llm._call_groq", side_effect=[TimeoutError("temporary"), "recovered"]),
+        patch("app.services.llm.time.sleep") as sleep,
+        patch("app.services.llm.random.uniform", return_value=0.25),
+    ):
+        assert call_llm_api_with_retry("prompt") == "recovered"
+    sleep.assert_called_once_with(1.75)
+
+
+def test_provider_retry_exhaustion_raises_celery_retry_error():
+    with (
+        patch("app.services.llm.get_active_provider", return_value="groq"),
+        patch("app.services.llm._call_groq", side_effect=TimeoutError("provider down")) as provider,
+        patch("app.services.llm.time.sleep"),
+        patch("app.services.llm.random.uniform", return_value=0.25),
+        pytest.raises(RetryableLLMError, match="provider failed after 4 attempts"),
+    ):
+        call_llm_api_with_retry("prompt")
+    assert provider.call_count == 4
+
+
+def test_partial_classification_marks_missing_ids_as_uncategorized():
+    response = json.dumps({"classifications": [{"id": 0, "category": "Food"}]})
+    transactions = [{"id": 0, "merchant": "Cafe"}, {"id": 1, "merchant": "Rail"}]
+    with patch("app.services.llm.call_gemini_api_with_retry", return_value=response):
+        results = classify_categories_batch(transactions)
+    assert results[0] == (0, "Food", response, False)
+    assert results[1] == (1, "Uncategorized", response, True)
+
+
+def test_malformed_summary_uses_deterministic_fallback():
+    with patch("app.services.llm.call_gemini_api_with_retry", return_value="not-json"):
+        result = generate_job_summary({}, [{"merchant": "Cafe"}], anomaly_count=4)
+    assert result["risk_level"] == "high"
+    assert result["anomaly_count"] == 4

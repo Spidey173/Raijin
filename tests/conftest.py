@@ -1,4 +1,5 @@
 import tempfile
+import os
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -11,13 +12,15 @@ from app.config import settings
 from app.auth import create_access_token
 from app.rate_limit import rate_limiter
 
-# Create in-memory SQLite database engine for testing
-SQLALCHEMY_DATABASE_URL = "sqlite://"
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
+# Use SQLite locally by default and PostgreSQL when CI provides TEST_DATABASE_URL.
+SQLALCHEMY_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "sqlite://")
+engine_options = {}
+if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+    engine_options = {
+        "connect_args": {"check_same_thread": False},
+        "poolclass": StaticPool,
+    }
+engine = create_engine(SQLALCHEMY_DATABASE_URL, **engine_options)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

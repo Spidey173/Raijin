@@ -1,6 +1,7 @@
 # ⚡ Raijin: AI-Powered Financial Transaction Processing Engine
 
 [![CI](https://github.com/Spidey173/Raijin/actions/workflows/ci.yml/badge.svg)](https://github.com/Spidey173/Raijin/actions/workflows/ci.yml)
+[![App Coverage](https://img.shields.io/badge/app%20coverage-88.38%25-brightgreen)](#running-automated-tests)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Celery](https://img.shields.io/badge/Celery-5.4+-37814A.svg?logo=celery&logoColor=white)](https://docs.celeryq.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org)
@@ -329,7 +330,7 @@ Raijin/
 ├── migrations/                  # Alembic database migration scripts
 │   ├── versions/                # Versioned migration files (001, 002, 003)
 │   └── env.py                   # Migration environment setup
-├── tests/                       # Automated test suite (27 unit & integration tests)
+├── tests/                       # Automated test suite (73 collected tests)
 │   ├── conftest.py              # Pytest fixtures & in-memory SQLite setup
 │   ├── test_api.py              # API endpoint, ownership, & end-to-end tests
 │   ├── test_cleaning.py         # CSV parsing & deduplication tests
@@ -353,8 +354,21 @@ pytest -v
 ```
 Expected output:
 ```text
-============================== 52 passed ==============================
+============================== 73 passed ==============================
 ```
+
+## 📈 50k-Row Benchmark
+
+The benchmark creates a synthetic CSV, authenticates, uploads it, and waits for the Celery job to complete. Set credentials for an existing benchmark user or a new username that can register:
+
+```bash
+export RAIJIN_URL=http://localhost:8000
+export RAIJIN_BENCHMARK_USERNAME=benchmark-user
+export RAIJIN_BENCHMARK_PASSWORD='use-a-local-test-password'
+python scripts/benchmark.py
+```
+
+Measured on 2026-12-01 with Docker Compose on the local ARM64 OrbStack host, PostgreSQL 16, Redis 7, and the zero-key mock LLM fallback: **50,000 rows (3,333,398 CSV bytes) completed in 31.386 seconds**. The timer covers upload submission through the completed job response; CSV generation and login happen before timing. This is one local measurement, not a hardware-independent performance guarantee.
 
 ---
 

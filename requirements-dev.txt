@@ -1,0 +1,9 @@
+-r requirements.txt
+
+# Ruff lints Python source; mypy checks annotated schemas and observability code.
+ruff>=0.17.6
+mypy>=2.4.1
+# Pre-commit runs the same lint and type-check hooks before changes are committed.
+pre-commit>=3.7.0
+# pytest-cov enforces the 85% CI coverage floor.
+pytest-cov>=5.0.0
