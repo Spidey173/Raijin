@@ -8,6 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Celery](https://img.shields.io/badge/Celery-5.4%2B-37814A.svg?logo=celery)](https://docs.celeryq.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791.svg?logo=postgresql)](https://www.postgresql.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ## Highlights
 
@@ -31,6 +32,8 @@ For deployment, set `APP_ENV=production` and replace `SECRET_KEY` with a unique 
 
 The Groq default in `.env.example`, `qwen/qwen3.8-27b`, is listed in the [current Groq supported-model catalog](https://console.groq.com/docs/models).
 
+Common local commands are available through `make up`, `make test`, `make lint`, `make migrate` (against the running Compose API container), and `make bench`. An authenticated end-to-end shell example is in [`examples/api-flow.sh`](examples/api-flow.sh); set `RAIJIN_EXAMPLE_USERNAME` and `RAIJIN_EXAMPLE_PASSWORD` before running it.
+
 Register, upload the included [sample CSV](transactions.csv), and poll the returned job ID:
 
 ```bash
@@ -41,7 +44,7 @@ curl -X POST http://localhost:8000/auth/register \
 TOKEN='<access_token from the response>'
 curl -X POST http://localhost:8000/jobs/upload \
   -H "Authorization: Bearer $TOKEN" \
-  -F 'file=@transactions.csv'
+  -F 'file=@transactions.csv;type=text/csv'
 
 JOB_ID='<job_id from the upload response>'
 curl "http://localhost:8000/jobs/$JOB_ID/status" \
@@ -141,6 +144,10 @@ Keep `.env`, credentials, JWTs, and provider keys out of the capture.
 - Latest local PostgreSQL-backed run: **73 passed, 88.38% app coverage**. Ruff, mypy on typed app modules, and pre-commit hooks passed.
 - The benchmark utility is [`scripts/benchmark.py`](scripts/benchmark.py). On 2026-12-01, it processed **50,000 rows (3,333,398 CSV bytes) in 31.386 seconds** on the local ARM64 Docker Compose/OrbStack stack with PostgreSQL 16, Redis 7, and mock LLM. Timing starts at upload submission and ends when the job status is completed; it excludes CSV generation and login. This is one local measurement, not a hardware-independent guarantee.
 
+## License
+
+Raijin is distributed under the [MIT License](LICENSE).
+
 ## Project Tree
 
 ```text
@@ -184,6 +191,8 @@ Raijin/
 │   ├── DECISIONS.md
 │   ├── FAQ.md
 │   └── LLM_DATA.md
+├── examples/
+│   └── api-flow.sh
 ├── migrations/
 │   ├── env.py
 │   ├── script.py.mako
@@ -212,6 +221,8 @@ Raijin/
 ├── .pre-commit-config.yaml
 ├── CONTRIBUTING.md
 ├── Dockerfile
+├── LICENSE
+├── Makefile
 ├── README.md
 ├── alembic.ini
 ├── docker-compose.yml
