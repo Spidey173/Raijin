@@ -3,12 +3,10 @@ import json
 from app.services.llm import (
     classify_categories_batch,
     generate_job_summary,
-    call_gemini_api_with_retry,
     clean_json_response,
     get_active_provider,
     _call_groq,
     _call_anthropic,
-    _call_google,
 )
 from app.config import settings
 

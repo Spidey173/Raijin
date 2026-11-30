@@ -1,12 +1,13 @@
 import os
 import io
-import pytest
 from uuid import uuid4
 from fastapi import status
 from app.models.job import Job
 from app.models.transaction import Transaction
 from app.models.summary import JobSummary
 from app.auth import create_access_token
+from app.config import settings
+from app.rate_limit import rate_limiter
 
 def test_health_check(client):
     response = client.get("/health")
@@ -32,8 +33,36 @@ def test_upload_invalid_file_type(client):
         "/jobs/upload",
         files={"file": ("test.txt", io.BytesIO(b"some content"), "text/plain")}
     )
-    assert response.status_code == 400
-    assert "Invalid file type" in response.json()["detail"]
+    assert response.status_code == 422
+    assert "extension" in response.json()["detail"]["message"]
+
+def test_upload_invalid_content_type(client):
+    response = client.post(
+        "/jobs/upload",
+        files={"file": ("test.csv", io.BytesIO(b"date,merchant,amount,currency\n"), "application/json")}
+    )
+    assert response.status_code == 422
+    assert "content type" in response.json()["detail"]["message"]
+
+def test_upload_missing_required_columns(client):
+    response = client.post(
+        "/jobs/upload",
+        files={"file": ("test.csv", io.BytesIO(b"txn_id\nTXN1\n"), "text/csv")}
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["missing_columns"] == ["amount", "currency", "date", "merchant"]
+
+def test_upload_rate_limit_exceeded(client, mock_celery_delay, monkeypatch):
+    rate_limiter.reset()
+    monkeypatch.setattr(settings, "UPLOAD_RATE_LIMIT", 1)
+    payload = {"file": ("test.csv", io.BytesIO(b"date,merchant,amount,currency\n"), "text/csv")}
+    first = client.post("/jobs/upload", files=payload)
+    second = client.post(
+        "/jobs/upload",
+        files={"file": ("test.csv", io.BytesIO(b"date,merchant,amount,currency\n"), "text/csv")},
+    )
+    assert first.status_code == status.HTTP_201_CREATED
+    assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
 def test_get_job_status_pending(client, db):
     # Insert a job manually
@@ -202,7 +231,6 @@ def test_retry_job_success(client, db, mock_celery_delay):
 
 def test_end_to_end_upload_and_process(client, db, mock_celery_delay):
     from unittest.mock import patch
-    from sqlalchemy.orm import sessionmaker
     from app.tasks import process_csv_job
     
     # 1. Read transactions.csv

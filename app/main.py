@@ -1,7 +1,15 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers import jobs_router, auth_router
 from app.config import settings
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings.validate_security_settings()
+    yield
+
 
 app = FastAPI(
     title="Raijin — AI-Powered Transaction Processing Pipeline API",
@@ -9,6 +17,7 @@ app = FastAPI(
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # Set up CORS securely

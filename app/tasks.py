@@ -24,7 +24,7 @@ def process_csv_job(job_id_str: str) -> str:
     
     try:
         job_uuid = UUID(str(job_id_str))
-    except (ValueError, TypeError) as uuid_err:
+    except (ValueError, TypeError):
         logger.error(f"Invalid UUID string passed to process_csv_job: {job_id_str}")
         return f"Invalid job ID: {job_id_str}"
 

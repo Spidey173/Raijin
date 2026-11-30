@@ -1,4 +1,3 @@
-import os
 import tempfile
 import pytest
 from sqlalchemy import create_engine
@@ -10,6 +9,7 @@ from app.database import Base, get_db
 from app.main import app
 from app.config import settings
 from app.auth import create_access_token
+from app.rate_limit import rate_limiter
 
 # Create in-memory SQLite database engine for testing
 SQLALCHEMY_DATABASE_URL = "sqlite://"
@@ -19,6 +19,13 @@ engine = create_engine(
     poolclass=StaticPool,
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
 
 @pytest.fixture(scope="session", autouse=True)
 def configure_test_environment():

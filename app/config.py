@@ -2,10 +2,10 @@ import os
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, field_validator
+from pydantic import field_validator
 
 class Settings(BaseSettings):
+    APP_ENV: str = Field(default="development")
     POSTGRES_USER: str = Field(default="postgres")
     POSTGRES_PASSWORD: str = Field(default="postgres")
     POSTGRES_DB: str = Field(default="raijin")
@@ -54,11 +54,24 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = Field(default="*")
     
     # Cryptographic Authentication & Security
-    SECRET_KEY: str = Field(default="raijin-production-secure-jwt-secret-key-32-chars")
+    SECRET_KEY: str = Field(default="raijin-development-only-secret-key-change-me")
     JWT_ALGORITHM: str = Field(default="HS256")
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=60 * 24)  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30)
     API_KEY: str = Field(default="")  # Optional service-to-service master API key
     ENABLE_ANONYMOUS_DEV_MODE: bool = Field(default=False)  # Allows default-user only when explicitly enabled
+    AUTH_RATE_LIMIT: int = Field(default=10)
+    UPLOAD_RATE_LIMIT: int = Field(default=10)
+    RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60)
+
+    def validate_security_settings(self) -> None:
+        if self.APP_ENV.strip().lower() in {"development", "dev", "test", "local"}:
+            return
+        if (
+            self.SECRET_KEY == "raijin-development-only-secret-key-change-me"
+            or self.SECRET_KEY.lower().startswith("replace-me")
+            or len(self.SECRET_KEY) < 32
+        ):
+            raise RuntimeError("SECRET_KEY must be at least 32 characters and must not use the development default outside development.")
 
     
     @property

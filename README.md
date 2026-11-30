@@ -150,25 +150,27 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 Here is how to authenticate and test the pipeline using `curl` or [Swagger UI](http://localhost:8000/docs).
 
-### 1. Authenticate & Obtain a Signed JWT Token
-Raijin implements cryptographic authentication (HS256 JWT tokens). Obtain an access token for your user or tenant identity:
+### 1. Register and obtain a signed JWT token
+Register a username and password. Raijin stores a bcrypt password hash and places the database user's UUID in the HS256 token subject:
 
 ```bash
-curl -X POST "http://localhost:8000/auth/token" \
+curl -X POST "http://localhost:8000/auth/register" \
   -H "Content-Type: application/json" \
-  -d '{"user_id": "john_doe"}'
+  -d '{"username": "john_doe", "password": "a-long-password"}'
 ```
 **Response:**
 ```json
 {
   "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "token_type": "bearer",
-  "user_id": "john_doe",
-  "expires_in_seconds": 86400
+  "user_id": "e7ef048b-05dc-4ed7-ae03-cc64e7d7021b",
+  "expires_in_seconds": 1800
 }
 ```
 
-> **Security Note:** Every request verifies the cryptographic signature of the Bearer token. Unauthenticated callers cannot spoof `X-User-ID` or impersonate another tenant.
+Use `POST /auth/login` with the same credentials after registration. `POST /auth/token` remains as a deprecated, credential-required alias for compatibility; sending only a `user_id` no longer issues a token. Access tokens expire after 30 minutes by default. There is no refresh token: refresh rotation and revocation need a persisted token lifecycle, so clients must sign in again after expiry.
+
+Every request verifies the token signature and expiry. Unauthenticated callers cannot spoof `X-User-ID` or impersonate another tenant. Configure `APP_ENV=production` and a unique random `SECRET_KEY` of at least 32 characters outside development.
 
 ---
 

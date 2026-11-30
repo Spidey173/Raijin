@@ -1,7 +1,7 @@
+import csv
 import os
-import shutil
 from uuid import UUID
-from typing import Optional, List, Dict
+from typing import Optional, Dict
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func
@@ -22,6 +22,7 @@ from app.schemas.summary import JobResultsResponse, JobSummaryResponse, Category
 from app.schemas.transaction import TransactionResponse
 from app.tasks import process_csv_job
 from app.config import settings
+from app.rate_limit import limit_upload_requests
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
@@ -29,14 +30,21 @@ router = APIRouter(prefix="/jobs", tags=["Jobs"])
 async def upload_csv(
     file: UploadFile = File(...),
     user_id: str = Depends(get_current_user_id),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _rate_limit: None = Depends(limit_upload_requests),
 ):
-    # 1. Validate file extension
+    # Validate both the name and declared media type before storing any bytes.
     filename = file.filename or ""
     if not filename.lower().endswith(".csv"):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid file type. Only CSV files are allowed."
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Invalid file extension.", "required_extension": ".csv"},
+        )
+    allowed_content_types = {"text/csv", "application/csv", "application/vnd.ms-excel"}
+    if (file.content_type or "").split(";")[0].strip().lower() not in allowed_content_types:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"message": "Invalid content type.", "allowed": sorted(allowed_content_types)},
         )
 
     # 2. Create Job record in pending state associated with the user
@@ -91,6 +99,27 @@ async def upload_csv(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Could not save uploaded file: {str(e)}"
+        )
+
+    required_columns = {"date", "merchant", "amount", "currency"}
+    try:
+        with open(file_path, mode="r", encoding="utf-8-sig", newline="") as csv_file:
+            reader = csv.reader(csv_file)
+            headers = {column.strip().lower() for column in next(reader, [])}
+        missing_columns = sorted(required_columns - headers)
+    except (UnicodeDecodeError, csv.Error):
+        missing_columns = sorted(required_columns)
+    if missing_columns:
+        os.remove(file_path)
+        db.delete(job)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "CSV header is invalid or missing required columns.",
+                "required_columns": sorted(required_columns),
+                "missing_columns": missing_columns,
+            },
         )
 
     # 4. Dispatch background Celery job
@@ -197,7 +226,7 @@ def get_job_results(
 
     anomalies_base = db.query(Transaction).filter(
         Transaction.job_id == job_id,
-        Transaction.is_anomaly == True
+        Transaction.is_anomaly.is_(True)
     )
     total_anomalies = anomalies_base.count()
 

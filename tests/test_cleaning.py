@@ -1,6 +1,5 @@
 import os
 import tempfile
-import pytest
 from datetime import date
 from app.services.cleaning import parse_date, parse_amount, clean_csv
 
