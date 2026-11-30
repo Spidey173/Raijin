@@ -67,28 +67,30 @@ def parse_amount(amount_str: Any) -> Optional[float]:
         logger.warning(f"Could not parse amount string: {amount_str}")
         return None
 
-def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
+def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int, int, int]:
     """
     Parses, cleans, and intelligently deduplicates rows from a transaction CSV file.
     
-    Deduplication rules:
-    - If txn_id is present: deduplicate strictly on txn_id.
-    - If txn_id is missing: deduplicate on (date, merchant, amount, currency, status, account_id).
+    A referenced row is dropped only when account, date, amount, currency, normalized
+    merchant, and reference/transaction ID all match. Rows without a reference are
+    retained and later occurrences of the same core signature are marked possible duplicates.
     
     Returns:
-        tuple: (list of cleaned row dictionaries, raw row count, cleaned row count)
+    tuple: (rows, raw count, cleaned count, dropped duplicates, flagged possible duplicates)
     """
     raw_count = 0
     cleaned_rows: List[Dict[str, Any]] = []
-    seen_txn_ids = set()
-    seen_fallback_signatures = set()
+    seen_referenced_signatures = set()
+    seen_unreferenced_signatures = set()
+    dropped_duplicate_count = 0
+    flagged_duplicate_count = 0
 
     try:
         with open(file_path, mode="r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             for raw_row in reader:
                 # Strip keys and values
-                row = {k.strip(): (v.strip() if v else "") for k, v in raw_row.items() if k is not None}
+                row = {k.strip().lower(): (v.strip() if v else "") for k, v in raw_row.items() if k is not None}
                 
                 # Ignore completely empty rows
                 if not any(row.values()):
@@ -98,7 +100,13 @@ def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
 
                 # Normalize fields
                 raw_txn_id = row.get("txn_id", "").strip()
-                txn_id = raw_txn_id if raw_txn_id else None
+                reference = (
+                    raw_txn_id
+                    or row.get("reference_id", "").strip()
+                    or row.get("reference", "").strip()
+                    or row.get("transaction_id", "").strip()
+                )
+                txn_id = reference or None
                 
                 date_raw = row.get("date", "")
                 parsed_date = parse_date(date_raw)
@@ -116,7 +124,7 @@ def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
                 status = status_raw.upper() if status_raw else "SUCCESS"
                 
                 category_raw = row.get("category", "").strip()
-                category = category_raw if category_raw else "Uncategorised"
+                category = category_raw if category_raw else "Uncategorized"
                 
                 raw_account = row.get("account_id", "").strip()
                 account_id = raw_account if raw_account else None
@@ -124,23 +132,26 @@ def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
                 raw_notes = row.get("notes", "").strip()
                 notes = raw_notes if raw_notes else None
 
-                # Deduplication logic
-                if txn_id:
-                    if txn_id in seen_txn_ids:
+                core_signature = (
+                    account_id,
+                    parsed_date.isoformat() if parsed_date else None,
+                    parsed_amount,
+                    currency,
+                    " ".join(merchant.split()).casefold() if merchant else None,
+                )
+                possible_duplicate = False
+                if reference:
+                    referenced_signature = (*core_signature, reference.strip().casefold())
+                    if referenced_signature in seen_referenced_signatures:
+                        dropped_duplicate_count += 1
                         continue
-                    seen_txn_ids.add(txn_id)
+                    seen_referenced_signatures.add(referenced_signature)
                 else:
-                    fallback_sig = (
-                        parsed_date.isoformat() if parsed_date else None,
-                        merchant.upper() if merchant else None,
-                        parsed_amount,
-                        currency,
-                        status,
-                        account_id
-                    )
-                    if fallback_sig in seen_fallback_signatures:
-                        continue
-                    seen_fallback_signatures.add(fallback_sig)
+                    if core_signature in seen_unreferenced_signatures:
+                        possible_duplicate = True
+                        flagged_duplicate_count += 1
+                    else:
+                        seen_unreferenced_signatures.add(core_signature)
 
                 cleaned_rows.append({
                     "txn_id": txn_id,
@@ -151,7 +162,8 @@ def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
                     "status": status,
                     "category": category,
                     "account_id": account_id,
-                    "notes": notes
+                    "notes": notes,
+                    "possible_duplicate": possible_duplicate,
                 })
 
     except Exception as e:
@@ -159,5 +171,8 @@ def clean_csv(file_path: str) -> Tuple[List[Dict[str, Any]], int, int]:
         raise e
 
     cleaned_count = len(cleaned_rows)
-    logger.info(f"CSV Cleaning completed. Raw rows: {raw_count}, Cleaned rows: {cleaned_count}")
-    return cleaned_rows, raw_count, cleaned_count
+    logger.info(
+        "CSV cleaning completed: raw=%s cleaned=%s dropped_duplicates=%s possible_duplicates=%s",
+        raw_count, cleaned_count, dropped_duplicate_count, flagged_duplicate_count,
+    )
+    return cleaned_rows, raw_count, cleaned_count, dropped_duplicate_count, flagged_duplicate_count

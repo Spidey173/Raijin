@@ -17,3 +17,21 @@
 **Decision:** Uploads must use a `.csv` filename, an accepted CSV media type, and include `date`, `merchant`, `amount`, and `currency` headers. `txn_id` and `account_id` remain optional.
 
 **Tradeoff:** The early check rejects malformed inputs before queueing work, while allowing statements without a transaction reference or account identifier.
+
+## ADR 004: Duplicate rows require a complete reference-backed match
+
+**Decision:** Drop a row only when account ID, parsed date, amount, currency, normalized merchant, and a present transaction/reference ID all match. Without a reference, keep repeated core signatures and mark later occurrences `possible_duplicate`. Report dropped and flagged counts in the job summary.
+
+**Tradeoff:** This preserves legitimate repeated charges when a source omits transaction references. Unreferenced repetitions require review instead of automatic removal.
+
+## ADR 005: MAD-based anomaly scores skip weak groups
+
+**Decision:** The statistical rule uses modified z-scores derived from MAD within `(account_id, currency)` groups. It requires five observations, a score above 3.5, and an absolute amount deviation of at least 1,000 by default. MAD-zero groups are skipped. Domestic merchant names live in JSON configuration.
+
+**Tradeoff:** Small or uniform groups produce no statistical alert, reducing unstable scores at the cost of missing outliers in sparse groups. The deterministic merchant/currency rule still applies.
+
+## ADR 006: Celery redelivery replaces job results atomically
+
+**Decision:** Workers acknowledge after completion, reject work lost with the worker, apply bounded exponential backoff with jitter to retryable LLM failures, and replace transaction/summary rows in the final transaction. A completed job is a no-op on redelivery.
+
+**Tradeoff:** Provider calls can repeat after transient failures. The final result remains idempotent for a job ID.

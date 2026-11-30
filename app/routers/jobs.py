@@ -161,6 +161,8 @@ def get_job_status(
             total_spend_inr=float(job.summary.total_spend_inr),
             total_spend_usd=float(job.summary.total_spend_usd),
             anomaly_count=job.summary.anomaly_count,
+            dropped_duplicate_count=job.summary.dropped_duplicate_count,
+            flagged_duplicate_count=job.summary.flagged_duplicate_count,
             risk_level=job.summary.risk_level
         )
 
@@ -214,7 +216,7 @@ def get_job_results(
     )
     category_breakdown: Dict[str, CategoryBreakdownItem] = {}
     for cat_name, total_amt, txn_count in cat_query:
-        key = cat_name or "Uncategorised"
+        key = cat_name or "Uncategorized"
         category_breakdown[key] = CategoryBreakdownItem(
             total_amount=round(float(total_amt or 0.0), 2),
             transaction_count=txn_count
@@ -250,6 +252,8 @@ def get_job_results(
             total_spend_usd=float(job.summary.total_spend_usd),
             top_merchants=job.summary.top_merchants,
             anomaly_count=job.summary.anomaly_count,
+            dropped_duplicate_count=job.summary.dropped_duplicate_count,
+            flagged_duplicate_count=job.summary.flagged_duplicate_count,
             narrative=job.summary.narrative,
             risk_level=job.summary.risk_level
         )

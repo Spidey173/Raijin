@@ -2,8 +2,11 @@ import json
 import logging
 import time
 import re
+import random
 import requests
 from typing import Dict, List, Any, Optional, Tuple
+from typing import Literal
+from pydantic import AliasChoices, BaseModel, Field
 from app.config import settings
 
 logger = logging.getLogger("raijin")
@@ -16,8 +19,31 @@ ALLOWED_CATEGORIES = [
     "Utilities",
     "Cash Withdrawal",
     "Entertainment",
-    "Other"
+    "Other",
+    "Uncategorized",
 ]
+
+
+class RetryableLLMError(Exception):
+    """Raised after provider retries so Celery can retry the job later."""
+
+
+class ClassificationItem(BaseModel):
+    item_id: int | str = Field(validation_alias=AliasChoices("id", "index"))
+    category: Literal[
+        "Food", "Shopping", "Travel", "Transport", "Utilities", "Cash Withdrawal",
+        "Entertainment", "Other", "Uncategorized",
+    ]
+
+
+class ClassificationResponse(BaseModel):
+    classifications: List[ClassificationItem]
+
+
+class SummaryResponse(BaseModel):
+    narrative: str
+    risk_level: Literal["low", "medium", "high"]
+    top_3_merchants: Optional[List[Dict[str, Any]]] = None
 
 def clean_json_response(text: str) -> str:
     """
@@ -144,11 +170,11 @@ def _call_groq(prompt: str, response_json: bool) -> str:
         payload["response_format"] = {"type": "json_object"}
         
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=25.0)
+        response = requests.post(url, json=payload, headers=headers, timeout=settings.LLM_TIMEOUT_SECONDS)
         if response.status_code == 400 and response_json and "response_format" in response.text:
             logger.info("Model does not support response_format json_object on Groq; retrying without it.")
             payload.pop("response_format", None)
-            response = requests.post(url, json=payload, headers=headers, timeout=25.0)
+            response = requests.post(url, json=payload, headers=headers, timeout=settings.LLM_TIMEOUT_SECONDS)
             
         response.raise_for_status()
         res_data = response.json()
@@ -176,7 +202,7 @@ def _call_google(prompt: str, response_json: bool) -> str:
             "responseMimeType": "application/json"
         }
         
-    response = requests.post(url, json=payload, headers=headers, timeout=25.0)
+    response = requests.post(url, json=payload, headers=headers, timeout=settings.LLM_TIMEOUT_SECONDS)
     response.raise_for_status()
     res_data = response.json()
     candidates = res_data.get("candidates", [])
@@ -207,7 +233,7 @@ def _call_anthropic(prompt: str, response_json: bool) -> str:
             {"role": "user", "content": prompt}
         ]
     }
-    response = requests.post(url, json=payload, headers=headers, timeout=25.0)
+    response = requests.post(url, json=payload, headers=headers, timeout=settings.LLM_TIMEOUT_SECONDS)
     response.raise_for_status()
     res_data = response.json()
     content = res_data.get("content", [])
@@ -239,7 +265,7 @@ def _call_openai(prompt: str, response_json: bool) -> str:
     }
     if response_json:
         payload["response_format"] = {"type": "json_object"}
-    response = requests.post(url, json=payload, headers=headers, timeout=25.0)
+    response = requests.post(url, json=payload, headers=headers, timeout=settings.LLM_TIMEOUT_SECONDS)
     response.raise_for_status()
     res_data = response.json()
     return res_data["choices"][0]["message"]["content"]
@@ -271,8 +297,10 @@ def call_llm_api_with_retry(prompt: str, response_json: bool = True) -> str:
             logger.warning(f"LLM API call ({provider}) attempt {attempt + 1}/{max_retries + 1} failed: {e}")
             if attempt == max_retries:
                 logger.error(f"All {provider} retries exhausted.")
-                raise e
-            time.sleep(delay)
+                raise RetryableLLMError(
+                    f"{provider} provider failed after {max_retries + 1} attempts"
+                ) from e
+            time.sleep(delay + random.uniform(0.0, min(delay, 1.0)))
             delay *= 2.0
 
     return ""
@@ -307,6 +335,8 @@ def classify_categories_batch(transactions: List[Dict[str, Any]]) -> List[Tuple[
             "currency": txn.get("currency", "INR"),
             "notes": txn.get("notes", "")
         })
+        if not settings.LLM_REDACT_ACCOUNT_IDS and txn.get("account_id"):
+            items_to_classify[-1]["account_id"] = txn["account_id"]
 
     prompt = f"""
 You are an expert financial transaction classification engine.
@@ -328,53 +358,38 @@ Example response:
 }}
 """
 
+    response_text = ""
     try:
         response_text = call_gemini_api_with_retry(prompt, response_json=True)
         clean_text = clean_json_response(response_text)
         data = json.loads(clean_text)
-        
-        # Handle dict wrapping or raw list
-        results_list = []
-        if isinstance(data, dict):
-            if "classifications" in data and isinstance(data["classifications"], list):
-                results_list = data["classifications"]
-            else:
-                for val in data.values():
-                    if isinstance(val, list):
-                        results_list = val
-                        break
-        elif isinstance(data, list):
-            results_list = data
-            
+        if isinstance(data, list):
+            data = {"classifications": data}
+        validated = ClassificationResponse.model_validate(data)
         parsed_results = []
         processed_ids = set()
 
-        for res in results_list:
-            if not isinstance(res, dict):
-                continue
-            raw_id = res.get("id") if res.get("id") is not None else res.get("index")
-            if raw_id is None:
-                continue
-            id_key = str(raw_id)
+        for result in validated.classifications:
+            id_key = str(result.item_id)
             if id_key in id_map:
                 actual_id = id_map[id_key]
-                cat = res.get("category", "Other")
-                if cat not in ALLOWED_CATEGORIES:
-                    cat = "Other"
-                parsed_results.append((actual_id, cat, response_text, False))
+                parsed_results.append((actual_id, result.category, response_text, False))
                 processed_ids.add(actual_id)
 
         # Fallback for any items missed by the LLM
         for item in items_to_classify:
             actual_id = item["id"]
             if actual_id not in processed_ids:
-                parsed_results.append((actual_id, "Other", response_text, False))
+                parsed_results.append((actual_id, "Uncategorized", response_text, True))
 
         return parsed_results
 
+    except RetryableLLMError:
+        raise
     except Exception as e:
         logger.error(f"Category classification failed: {e}", exc_info=True)
-        return [(item["id"], "Other", str(e), True) for item in items_to_classify]
+        failure_detail = response_text or str(e)
+        return [(item["id"], "Uncategorized", failure_detail, True) for item in items_to_classify]
 
 def generate_job_summary(
     stats_summary: Dict[str, Any],
@@ -414,7 +429,7 @@ Return a valid JSON object matching:
     try:
         response_text = call_gemini_api_with_retry(prompt, response_json=True)
         clean_text = clean_json_response(response_text)
-        summary_data = json.loads(clean_text)
+        summary_data = SummaryResponse.model_validate(json.loads(clean_text)).model_dump()
         
         narrative = summary_data.get("narrative") or f"Processed {total_txns} transactions with {anomaly_count} anomalies flagged."
         risk = (summary_data.get("risk_level") or deterministic_risk).lower()
@@ -426,8 +441,10 @@ Return a valid JSON object matching:
             "risk_level": risk,
             "anomaly_count": anomaly_count,
             "total_spend_by_currency": stats_summary.get("total_spend_by_currency", {}),
-            "top_3_merchants": summary_data.get("top_3_merchants", stats_summary.get("top_3_merchants", []))
+            "top_3_merchants": summary_data.get("top_3_merchants") or stats_summary.get("top_3_merchants", [])
         }
+    except RetryableLLMError:
+        raise
     except Exception as e:
         logger.error(f"Summary generation failed: {e}", exc_info=True)
         return {

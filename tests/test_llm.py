@@ -7,6 +7,7 @@ from app.services.llm import (
     get_active_provider,
     _call_groq,
     _call_anthropic,
+    RetryableLLMError,
 )
 from app.config import settings
 
@@ -32,6 +33,24 @@ def test_classify_categories_batch_with_mock_api():
         assert results[1][0] == 1
         assert results[1][1] == "Transport"
         assert results[1][3] is False
+
+def test_malformed_category_output_falls_back_to_uncategorized():
+    transaction = {"id": 5, "merchant": "Unknown", "amount": 10.0, "currency": "INR"}
+    with patch("app.services.llm.call_gemini_api_with_retry", return_value='{"invalid": true}'):
+        results = classify_categories_batch([transaction])
+    assert results == [(5, "Uncategorized", '{"invalid": true}', True)]
+
+def test_account_id_is_redacted_from_provider_prompt_by_default(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_REDACT_ACCOUNT_IDS", True)
+    with patch("app.services.llm.call_gemini_api_with_retry", return_value='{"classifications": [{"id": 0, "category": "Food"}]}') as provider:
+        classify_categories_batch([{
+            "id": 0,
+            "merchant": "Cafe",
+            "amount": 10,
+            "currency": "USD",
+            "account_id": "sensitive-account-number",
+        }])
+    assert "sensitive-account-number" not in provider.call_args.args[0]
 
 def test_generate_job_summary_with_mock_api():
     mock_summary_response = json.dumps({
@@ -62,6 +81,15 @@ def test_generate_job_summary_with_mock_api():
         assert result["anomaly_count"] == 1
         assert result["narrative"] == "A test spending narrative from the LLM."
         assert "Amazon" in result["top_3_merchants"][0]["merchant"]
+
+def test_summary_provider_failure_is_left_for_celery_retry():
+    with patch("app.services.llm.call_gemini_api_with_retry", side_effect=RetryableLLMError("provider down")):
+        try:
+            generate_job_summary({}, [], 0)
+        except RetryableLLMError:
+            pass
+        else:
+            raise AssertionError("retryable provider error was swallowed")
 
 def test_clean_json_response_with_markdown_fences():
     fenced_input = "```json\n[{\"index\": 0, \"category\": \"Food\"}]\n```"

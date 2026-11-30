@@ -32,11 +32,13 @@ TXN1001,2024/02/05,Swiggy,$200.00,inr,success,,ACC002,notes2
         temp_path = temp_file.name
 
     try:
-        cleaned_rows, raw_count, cleaned_count = clean_csv(temp_path)
+        cleaned_rows, raw_count, cleaned_count, dropped_count, flagged_count = clean_csv(temp_path)
         
         # Verify deduplication
         assert raw_count == 3
         assert cleaned_count == 2
+        assert dropped_count == 1
+        assert flagged_count == 0
         
         # Verify row 1
         row1 = cleaned_rows[0]
@@ -55,7 +57,7 @@ TXN1001,2024/02/05,Swiggy,$200.00,inr,success,,ACC002,notes2
         assert row2["amount"] == 200.00
         assert row2["currency"] == "INR"
         assert row2["status"] == "SUCCESS"
-        assert row2["category"] == "Uncategorised"  # Default fallback
+        assert row2["category"] == "Uncategorized"
         
     finally:
         os.remove(temp_path)
@@ -71,11 +73,49 @@ TXN888,02-01-2024,Zomato,25.00,USD,SUCCESS,Food,ACC01,Normal txn
         temp_path = temp_file.name
 
     try:
-        cleaned_rows, raw_count, cleaned_count = clean_csv(temp_path)
+        cleaned_rows, raw_count, cleaned_count, dropped_count, flagged_count = clean_csv(temp_path)
         assert raw_count == 3
         assert cleaned_count == 2
+        assert dropped_count == 1
+        assert flagged_count == 0
         assert cleaned_rows[0]["txn_id"] == "TXN999"
         assert cleaned_rows[0]["amount"] == 1000.00
         assert cleaned_rows[1]["txn_id"] == "TXN888"
+    finally:
+        os.remove(temp_path)
+
+
+def test_unreferenced_same_day_repeats_are_kept_and_flagged():
+    csv_content = """date,merchant,amount,currency,account_id
+2024-06-01,Coffee Shop,8.50,USD,ACC01
+2024-06-01, coffee   shop ,8.50,usd,ACC01
+"""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as temp_file:
+        temp_file.write(csv_content)
+        temp_path = temp_file.name
+
+    try:
+        rows, raw_count, clean_count, dropped_count, flagged_count = clean_csv(temp_path)
+        assert (raw_count, clean_count, dropped_count, flagged_count) == (2, 2, 0, 1)
+        assert rows[0]["possible_duplicate"] is False
+        assert rows[1]["possible_duplicate"] is True
+    finally:
+        os.remove(temp_path)
+
+
+def test_reference_id_only_deduplicates_when_full_signature_matches():
+    csv_content = """txn_id,date,merchant,amount,currency,account_id
+TXN-1,2024-06-01,Coffee Shop,8.50,USD,ACC01
+TXN-1,2024-06-01,Coffee Shop,9.50,USD,ACC01
+TXN-1,2024-06-01,Coffee Shop,8.50,USD,ACC01
+"""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as temp_file:
+        temp_file.write(csv_content)
+        temp_path = temp_file.name
+
+    try:
+        rows, raw_count, clean_count, dropped_count, flagged_count = clean_csv(temp_path)
+        assert (raw_count, clean_count, dropped_count, flagged_count) == (3, 2, 1, 0)
+        assert [row["amount"] for row in rows] == [8.5, 9.5]
     finally:
         os.remove(temp_path)

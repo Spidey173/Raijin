@@ -10,6 +10,8 @@ class JobSummaryResponse(BaseModel):
     total_spend_usd: float
     top_merchants: List[Dict[str, Any]]
     anomaly_count: int
+    dropped_duplicate_count: int = 0
+    flagged_duplicate_count: int = 0
     narrative: str
     risk_level: str
 

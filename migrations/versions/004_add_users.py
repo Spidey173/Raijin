@@ -25,9 +25,8 @@ def upgrade() -> None:
         sa.Column("password_hash", sa.String(length=255), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("username"),
     )
-    op.create_index(op.f("ix_users_username"), "users", ["username"], unique=False)
+    op.create_index(op.f("ix_users_username"), "users", ["username"], unique=True)
 
 
 def downgrade() -> None:

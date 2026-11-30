@@ -10,7 +10,7 @@ from app.database import get_db
 from app.models.user import User
 from app.rate_limit import limit_auth_requests
 
-router = APIRouter(prefix="/auth", tags=["Authentication"])
+router = APIRouter(prefix="/auth", tags=["Authentication"], dependencies=[Depends(limit_auth_requests)])
 
 
 class Credentials(BaseModel):
@@ -49,8 +49,7 @@ def _token_response(user: User) -> TokenResponse:
     )
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED,
-             dependencies=[Depends(limit_auth_requests)])
+@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(credentials: Credentials, db: Session = Depends(get_db)) -> TokenResponse:
     if db.query(User).filter(User.username == credentials.username).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username is already registered.")
@@ -64,9 +63,8 @@ def register(credentials: Credentials, db: Session = Depends(get_db)) -> TokenRe
     return _token_response(user)
 
 
-@router.post("/login", response_model=TokenResponse, dependencies=[Depends(limit_auth_requests)])
-@router.post("/token", response_model=TokenResponse, deprecated=True,
-             dependencies=[Depends(limit_auth_requests)])
+@router.post("/login", response_model=TokenResponse)
+@router.post("/token", response_model=TokenResponse, deprecated=True)
 def login(credentials: Credentials, db: Session = Depends(get_db)) -> TokenResponse:
     user = db.query(User).filter(User.username == credentials.username).first()
     password_matches = False

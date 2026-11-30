@@ -11,15 +11,26 @@ from app.models.transaction import Transaction
 from app.models.summary import JobSummary
 from app.services.cleaning import clean_csv
 from app.services.anomaly import detect_anomalies
-from app.services.llm import classify_categories_batch, generate_job_summary
+from app.services.llm import RetryableLLMError, classify_categories_batch, generate_job_summary
 from app.config import settings
 
 # Structured logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("raijin")
 
-@celery_app.task(name="app.tasks.process_csv_job")
-def process_csv_job(job_id_str: str) -> str:
+@celery_app.task(
+    bind=True,
+    name="app.tasks.process_csv_job",
+    acks_late=True,
+    autoretry_for=(RetryableLLMError,),
+    retry_backoff=True,
+    retry_backoff_max=300,
+    retry_jitter=True,
+    max_retries=5,
+    soft_time_limit=1500,
+    time_limit=1800,
+)
+def process_csv_job(self, job_id_str: str) -> str:
     logger.info(f"Starting background processing for job: {job_id_str}")
     
     try:
@@ -30,10 +41,13 @@ def process_csv_job(job_id_str: str) -> str:
 
     db: Session = SessionLocal()
     try:
-        job = db.query(Job).filter(Job.id == job_uuid).first()
+        job = db.query(Job).filter(Job.id == job_uuid).with_for_update().first()
         if not job:
             logger.error(f"Job {job_id_str} not found in database.")
             return f"Job {job_id_str} not found."
+
+        if job.status == "completed":
+            return f"Job {job.id} was already processed successfully."
 
         job.status = "processing"
         job.progress = "10%"
@@ -54,7 +68,13 @@ def process_csv_job(job_id_str: str) -> str:
         # Step 1: Data Cleaning & Deduplication
         logger.info(f"Cleaning CSV data for job: {job.id}")
         try:
-            cleaned_rows, raw_count, cleaned_count = clean_csv(file_path)
+            (
+                cleaned_rows,
+                raw_count,
+                cleaned_count,
+                dropped_duplicate_count,
+                flagged_duplicate_count,
+            ) = clean_csv(file_path)
             job.row_count_raw = raw_count
             job.row_count_clean = cleaned_count
             job.progress = "30%"
@@ -88,7 +108,7 @@ def process_csv_job(job_id_str: str) -> str:
 
         to_classify = [
             row for row in cleaned_rows 
-            if row.get("category") == "Uncategorised" or not row.get("category")
+            if row.get("category") == "Uncategorized" or not row.get("category")
         ]
 
         batch_size = 25
@@ -178,6 +198,9 @@ def process_csv_job(job_id_str: str) -> str:
                 account_id=row.get("account_id"),
                 is_anomaly=row.get("is_anomaly", False),
                 anomaly_reason=row.get("anomaly_reason"),
+                anomaly_rule=row.get("anomaly_rule"),
+                anomaly_score=row.get("anomaly_score"),
+                possible_duplicate=row.get("possible_duplicate", False),
                 llm_category=row.get("llm_category"),
                 llm_raw_response=row.get("llm_raw_response"),
                 llm_failed=row.get("llm_failed", False)
@@ -190,9 +213,15 @@ def process_csv_job(job_id_str: str) -> str:
             total_spend_usd=round(total_spend_usd, 2),
             top_merchants=stats_summary["top_3_merchants"],
             anomaly_count=anomaly_count,
+            dropped_duplicate_count=dropped_duplicate_count,
+            flagged_duplicate_count=flagged_duplicate_count,
             narrative=summary_result.get("narrative", f"Processed {cleaned_count} transactions."),
             risk_level=risk_level
         )
+
+        # Replace any earlier result rows in the same transaction for safe redelivery.
+        db.query(Transaction).filter(Transaction.job_id == job.id).delete(synchronize_session=False)
+        db.query(JobSummary).filter(JobSummary.job_id == job.id).delete(synchronize_session=False)
 
         # Single atomic transaction
         db.add_all(db_transactions)
@@ -205,6 +234,18 @@ def process_csv_job(job_id_str: str) -> str:
         logger.info(f"Job {job.id} processed and committed successfully.")
         return f"Job {job.id} processed successfully."
 
+    except RetryableLLMError as e:
+        logger.warning("Retryable LLM failure for job %s: %s", job_id_str, e)
+        db.rollback()
+        if self.request.retries >= self.max_retries:
+            job = db.query(Job).filter(Job.id == job_uuid).first()
+            if job:
+                job.status = "failed"
+                job.progress = "100%"
+                job.error_message = f"LLM retries exhausted: {e}"
+                job.completed_at = datetime.now(timezone.utc)
+                db.commit()
+        raise
     except Exception as e:
         logger.error(f"Fatal error processing job {job_id_str}: {e}", exc_info=True)
         db.rollback()

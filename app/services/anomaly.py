@@ -1,81 +1,139 @@
+import json
 import statistics
 from collections import defaultdict
-from typing import Dict, List, Any, Tuple
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
 
-# Comprehensive list of domestic Indian services/merchants where USD charges are anomalies
-DOMESTIC_MERCHANTS_USD_RESTRICTED = {
-    "SWIGGY",
-    "ZOMATO",
-    "OLA",
-    "IRCTC",
-    "FLIPKART",
-    "BLINKIT",
-    "ZEPTO",
-    "BIGBASKET",
-    "JIOMART",
-    "JIO RECHARGE",
-    "CRED",
-    "PHONEPE",
-    "PAYTM"
-}
+from app.config import settings
 
-def detect_anomalies(transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Applies multi-currency statistical and rule-based anomaly detection:
-      Rule 1: Amount exceeds 3x the median for that specific account and currency.
-      Rule 2: Foreign currency (USD) transaction for purely domestic Indian merchants.
-      
-    Mutates transactions in-place and returns the updated list with:
-      - 'is_anomaly': bool
-      - 'anomaly_reason': str or None
-    """
-    # Group amounts strictly by (account_id, currency) to prevent multi-currency distortion
-    account_currency_amounts: Dict[Tuple[str, str], List[float]] = defaultdict(list)
-    
+
+@dataclass(frozen=True)
+class AnomalyFinding:
+    rule_name: str
+    reason: str
+    score: float
+
+
+class AnomalyRule(Protocol):
+    name: str
+
+    def evaluate(
+        self,
+        transaction: dict[str, Any],
+        grouped_amounts: dict[tuple[str, str], list[float]],
+    ) -> AnomalyFinding | None: ...
+
+
+def load_domestic_usd_merchants(path: str | None = None) -> set[str]:
+    config_path = Path(path or settings.DOMESTIC_MERCHANTS_CONFIG)
+    with config_path.open(encoding="utf-8") as config_file:
+        merchants = json.load(config_file)
+    if not isinstance(merchants, list) or not all(isinstance(item, str) for item in merchants):
+        raise ValueError("Domestic USD merchant configuration must be a JSON array of strings.")
+    return {" ".join(item.split()).casefold() for item in merchants}
+
+
+DOMESTIC_MERCHANTS_USD_RESTRICTED = load_domestic_usd_merchants()
+
+
+class ModifiedZScoreRule:
+    name = "modified_z_score_mad"
+
+    def __init__(self, min_sample_size: int, threshold: float, min_absolute_amount: float) -> None:
+        self.min_sample_size = min_sample_size
+        self.threshold = threshold
+        self.min_absolute_amount = min_absolute_amount
+
+    def evaluate(
+        self,
+        transaction: dict[str, Any],
+        grouped_amounts: dict[tuple[str, str], list[float]],
+    ) -> AnomalyFinding | None:
+        account_id = transaction.get("account_id")
+        amount = transaction.get("amount")
+        currency = (transaction.get("currency") or "INR").upper()
+        if not account_id or amount is None:
+            return None
+
+        amounts = grouped_amounts.get((account_id, currency), [])
+        if len(amounts) < self.min_sample_size:
+            return None
+
+        median = statistics.median(amounts)
+        deviations = [abs(value - median) for value in amounts]
+        mad = statistics.median(deviations)
+        if mad == 0:
+            return None
+
+        absolute_amount = abs(float(amount))
+        delta = absolute_amount - median
+        if delta < self.min_absolute_amount:
+            return None
+        modified_z_score = 0.6745 * delta / mad
+        if modified_z_score <= self.threshold:
+            return None
+
+        return AnomalyFinding(
+            rule_name=self.name,
+            reason=(
+                f"Absolute amount {absolute_amount:.2f} {currency} is a robust outlier "
+                f"(modified z-score {modified_z_score:.2f}; median {median:.2f}, MAD {mad:.2f})."
+            ),
+            score=round(modified_z_score, 4),
+        )
+
+
+class DomesticMerchantUsdRule:
+    name = "domestic_merchant_charged_in_usd"
+
+    def __init__(self, merchants: set[str]) -> None:
+        self.merchants = merchants
+
+    def evaluate(
+        self,
+        transaction: dict[str, Any],
+        grouped_amounts: dict[tuple[str, str], list[float]],
+    ) -> AnomalyFinding | None:
+        currency = (transaction.get("currency") or "INR").upper()
+        merchant = " ".join(str(transaction.get("merchant") or "").split()).casefold()
+        if currency != "USD" or merchant not in self.merchants:
+            return None
+        return AnomalyFinding(
+            rule_name=self.name,
+            reason=f"Domestic merchant '{transaction.get('merchant')}' was charged in USD.",
+            score=1.0,
+        )
+
+
+def build_anomaly_rules() -> list[AnomalyRule]:
+    return [
+        ModifiedZScoreRule(
+            min_sample_size=settings.ANOMALY_MIN_SAMPLE_SIZE,
+            threshold=settings.ANOMALY_MAD_THRESHOLD,
+            min_absolute_amount=settings.ANOMALY_MIN_ABSOLUTE_AMOUNT,
+        ),
+        DomesticMerchantUsdRule(DOMESTIC_MERCHANTS_USD_RESTRICTED),
+    ]
+
+
+ANOMALY_RULES: list[AnomalyRule] = build_anomaly_rules()
+
+
+def detect_anomalies(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped_amounts: dict[tuple[str, str], list[float]] = defaultdict(list)
     for txn in transactions:
-        acc_id = txn.get("account_id")
+        account_id = txn.get("account_id")
         amount = txn.get("amount")
         currency = (txn.get("currency") or "INR").upper()
-        
-        if acc_id and amount is not None and amount > 0:
-            account_currency_amounts[(acc_id, currency)].append(amount)
+        if account_id and amount is not None:
+            grouped_amounts[(account_id, currency)].append(abs(float(amount)))
 
-    # Compute median for each (account_id, currency) pair
-    account_currency_medians: Dict[Tuple[str, str], float] = {}
-    for key, amounts in account_currency_amounts.items():
-        if amounts:
-            account_currency_medians[key] = statistics.median(amounts)
-        else:
-            account_currency_medians[key] = 0.0
-
-    # Evaluate rules for each transaction
     for txn in transactions:
-        reasons = []
-        acc_id = txn.get("account_id")
-        amount = txn.get("amount")
-        currency = (txn.get("currency") or "INR").upper()
-        merchant = txn.get("merchant")
-
-        # Rule 1: Amount > 3x median for (account_id, currency)
-        if acc_id and amount is not None and amount > 0:
-            key = (acc_id, currency)
-            median = account_currency_medians.get(key, 0.0)
-            if median > 0 and amount > 3 * median:
-                reasons.append(
-                    f"Amount ({amount} {currency}) exceeds 3x median account amount ({median:.2f} {currency})"
-                )
-
-        # Rule 2: USD currency for domestic merchants
-        if currency == "USD" and merchant:
-            merchant_clean = merchant.strip().upper()
-            if merchant_clean in DOMESTIC_MERCHANTS_USD_RESTRICTED:
-                reasons.append(f"Transaction in USD for domestic merchant '{merchant.strip()}'")
-
-        if reasons:
-            txn["is_anomaly"] = True
-            txn["anomaly_reason"] = " | ".join(reasons)
-        else:
-            txn["is_anomaly"] = False
-            txn["anomaly_reason"] = None
+        findings = [finding for rule in ANOMALY_RULES if (finding := rule.evaluate(txn, grouped_amounts))]
+        txn["is_anomaly"] = bool(findings)
+        txn["anomaly_rule"] = ",".join(finding.rule_name for finding in findings) or None
+        txn["anomaly_reason"] = " | ".join(finding.reason for finding in findings) or None
+        txn["anomaly_score"] = max((finding.score for finding in findings), default=None)
 
     return transactions

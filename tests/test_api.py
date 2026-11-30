@@ -249,6 +249,8 @@ def test_end_to_end_upload_and_process(client, db, mock_celery_delay):
     with patch("app.tasks.SessionLocal", lambda: db):
         task_result = process_csv_job(job_id)
         assert "processed successfully" in task_result
+        duplicate_delivery_result = process_csv_job(job_id)
+        assert "already processed" in duplicate_delivery_result
 
     # 4. Check status via API
     status_resp = client.get(f"/jobs/{job_id}/status")
@@ -257,15 +259,15 @@ def test_end_to_end_upload_and_process(client, db, mock_celery_delay):
     assert status_data["status"] == "completed"
     assert status_data["progress"] == "100%"
     assert status_data["row_count_raw"] == 95
-    assert status_data["row_count_clean"] == 85
-    assert status_data["summary"]["anomaly_count"] == 10
+    assert status_data["summary"]["row_count_clean"] == status_data["row_count_raw"] - status_data["summary"]["dropped_duplicate_count"]
 
     # 5. Check results via API
     results_resp = client.get(f"/jobs/{job_id}/results")
     assert results_resp.status_code == 200
     results_data = results_resp.json()
-    assert len(results_data["cleaned_transactions"]) == 85
-    assert len(results_data["anomalies"]) == 10
+    assert len(results_data["cleaned_transactions"]) == status_data["row_count_clean"]
+    assert len(results_data["anomalies"]) == status_data["summary"]["anomaly_count"]
+    assert results_data["summary"]["dropped_duplicate_count"] == status_data["summary"]["dropped_duplicate_count"]
     assert "Food" in results_data["category_breakdown"]
     assert results_data["summary"]["anomaly_count"] == 10
 

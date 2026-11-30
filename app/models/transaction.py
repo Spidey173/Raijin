@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Numeric, Boolean, Text, ForeignKey, Date, Index
+from sqlalchemy import Column, String, Numeric, Boolean, Text, ForeignKey, Date, Index, Float
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -20,6 +20,9 @@ class Transaction(Base):
     
     is_anomaly = Column(Boolean, default=False, nullable=False)
     anomaly_reason = Column(Text, nullable=True)
+    anomaly_rule = Column(String(255), nullable=True)
+    anomaly_score = Column(Float, nullable=True)
+    possible_duplicate = Column(Boolean, default=False, nullable=False)
     llm_category = Column(String(100), nullable=True)
     llm_raw_response = Column(Text, nullable=True)
     llm_failed = Column(Boolean, default=False, nullable=False)

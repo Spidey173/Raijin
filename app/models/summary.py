@@ -13,6 +13,8 @@ class JobSummary(Base):
     total_spend_usd = Column(Numeric(15, 2), nullable=False)
     top_merchants = Column(JSON, nullable=False)
     anomaly_count = Column(Integer, nullable=False)
+    dropped_duplicate_count = Column(Integer, nullable=False, default=0)
+    flagged_duplicate_count = Column(Integer, nullable=False, default=0)
     narrative = Column(Text, nullable=False)
     risk_level = Column(String(20), nullable=False)
 

@@ -15,6 +15,8 @@ class JobSummaryStats(BaseModel):
     total_spend_inr: float
     total_spend_usd: float
     anomaly_count: int
+    dropped_duplicate_count: int = 0
+    flagged_duplicate_count: int = 0
     risk_level: str
 
 class JobStatusResponse(BaseModel):

@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT: int = Field(default=10)
     UPLOAD_RATE_LIMIT: int = Field(default=10)
     RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60)
+    ANOMALY_MIN_SAMPLE_SIZE: int = Field(default=5)
+    ANOMALY_MAD_THRESHOLD: float = Field(default=3.5)
+    ANOMALY_MIN_ABSOLUTE_AMOUNT: float = Field(default=1000.0)
+    DOMESTIC_MERCHANTS_CONFIG: str = Field(default="app/services/domestic_usd_merchants.json")
+    LLM_TIMEOUT_SECONDS: float = Field(default=25.0)
+    LLM_REDACT_ACCOUNT_IDS: bool = Field(default=True)
 
     def validate_security_settings(self) -> None:
         if self.APP_ENV.strip().lower() in {"development", "dev", "test", "local"}:

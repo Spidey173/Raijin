@@ -211,13 +211,19 @@ curl "http://localhost:8000/jobs/bc14f44e-71e3-4e09-9d6e-c833ef8e6be8/status" \
   "completed_at": "2026-10-29T21:18:39.105000+00:00",
   "row_count_raw": 95,
   "row_count_clean": 85,
+  "dropped_duplicate_count": 10,
+  "flagged_duplicate_count": 0,
   "error_message": null,
   "summary": {
     "row_count_raw": 95,
     "row_count_clean": 85,
+    "dropped_duplicate_count": 10,
+    "flagged_duplicate_count": 0,
     "total_spend_inr": 1156774.05,
     "total_spend_usd": 39846.98,
     "anomaly_count": 10,
+    "dropped_duplicate_count": 10,
+    "flagged_duplicate_count": 0,
     "risk_level": "medium"
   }
 }
@@ -284,17 +290,11 @@ curl "http://localhost:8000/jobs?status=completed&page=1&size=10" \
 
 ---
 
-## 🔍 Anomaly Detection Rules Explained
+## 🔍 Anomaly Detection Rules
 
-Raijin evaluates every transaction against statistical and domain rules:
+Anomaly rules are registered behind a small `AnomalyRule` protocol. The default statistical rule uses the modified z-score based on median absolute deviation (MAD), grouped by `(account_id, currency)`. Groups need at least five observations; the score must exceed 3.5 and the deviation must exceed the configurable absolute-amount floor. Groups with MAD zero are skipped. A second rule reads domestic merchant names from `app/services/domestic_usd_merchants.json` and flags matching USD charges. Each flagged transaction retains the rule name, explanation, and score.
 
-1. **Rule 1 (Statistical 3x Median Outlier):**
-   - Groups transactions strictly by `(account_id, currency)`.
-   - Computes the median transaction amount for each account and currency.
-   - If a charge exceeds $3 \times \text{median}$, it is flagged (e.g. ₹1,93,647 IRCTC booking vs median ₹9,547).
-2. **Rule 2 (Domestic Service USD Abuse):**
-   - Purely domestic Indian consumer merchants (`Zomato`, `Swiggy`, `Ola`, `IRCTC`, `Flipkart`, `Blinkit`, `Zepto`, `Jio`) should never bill domestic consumers in foreign currencies.
-   - Any transaction for these merchants billed in `USD` is automatically flagged as suspicious.
+Deduplication drops only repeated rows that match account, date, amount, currency, normalized merchant, and a present transaction/reference ID. Rows without a reference are kept; later matching rows are marked `possible_duplicate`. The job summary reports dropped and flagged duplicate counts.
 
 ---
 
@@ -353,7 +353,7 @@ pytest -v
 ```
 Expected output:
 ```text
-============================== 27 passed in 0.14s ==============================
+============================== 52 passed ==============================
 ```
 
 ---

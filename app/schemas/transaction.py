@@ -15,6 +15,9 @@ class TransactionResponse(BaseModel):
     account_id: Optional[str] = None
     is_anomaly: bool
     anomaly_reason: Optional[str] = None
+    anomaly_rule: Optional[str] = None
+    anomaly_score: Optional[float] = None
+    possible_duplicate: bool = False
     llm_category: Optional[str] = None
     llm_failed: bool
 
