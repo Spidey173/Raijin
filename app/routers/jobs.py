@@ -23,6 +23,7 @@ from app.schemas.transaction import TransactionResponse
 from app.tasks import process_csv_job
 from app.config import settings
 from app.rate_limit import limit_upload_requests
+from app.observability import job_id_context, request_id_context
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
@@ -37,13 +38,13 @@ async def upload_csv(
     filename = file.filename or ""
     if not filename.lower().endswith(".csv"):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"message": "Invalid file extension.", "required_extension": ".csv"},
         )
     allowed_content_types = {"text/csv", "application/csv", "application/vnd.ms-excel"}
     if (file.content_type or "").split(";")[0].strip().lower() not in allowed_content_types:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={"message": "Invalid content type.", "allowed": sorted(allowed_content_types)},
         )
 
@@ -51,12 +52,14 @@ async def upload_csv(
     job = Job(
         filename=filename,
         owner_id=user_id,
+        request_id=request_id_context.get(),
         status="pending",
         progress="0%"
     )
     db.add(job)
     db.commit()
     db.refresh(job)
+    job_id_context.set(str(job.id))
 
     # Ensure upload directory exists
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
@@ -114,7 +117,7 @@ async def upload_csv(
         db.delete(job)
         db.commit()
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail={
                 "message": "CSV header is invalid or missing required columns.",
                 "required_columns": sorted(required_columns),

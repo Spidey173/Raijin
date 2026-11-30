@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, DateTime, Text
+from sqlalchemy import Column, String, Integer, DateTime, Text, Float, JSON
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -18,6 +18,10 @@ class Job(Base):
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    request_id = Column(String(128), nullable=True)
+    duration_seconds = Column(Float, nullable=True)
+    llm_call_latencies = Column(JSON, nullable=False, default=list)
+    llm_failure_count = Column(Integer, nullable=False, default=0)
 
     transactions = relationship("Transaction", back_populates="job", cascade="all, delete-orphan")
     summary = relationship("JobSummary", back_populates="job", uselist=False, cascade="all, delete-orphan")

@@ -1,5 +1,6 @@
 import os
 import logging
+import time
 from uuid import UUID
 from datetime import datetime, timezone
 from collections import defaultdict
@@ -13,9 +14,9 @@ from app.services.cleaning import clean_csv
 from app.services.anomaly import detect_anomalies
 from app.services.llm import RetryableLLMError, classify_categories_batch, generate_job_summary
 from app.config import settings
+from app.observability import job_id_context, request_id_context, configure_logging
 
-# Structured logging
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+configure_logging()
 logger = logging.getLogger("raijin")
 
 @celery_app.task(
@@ -31,14 +32,19 @@ logger = logging.getLogger("raijin")
     time_limit=1800,
 )
 def process_csv_job(self, job_id_str: str) -> str:
-    logger.info(f"Starting background processing for job: {job_id_str}")
-    
     try:
         job_uuid = UUID(str(job_id_str))
     except (ValueError, TypeError):
         logger.error(f"Invalid UUID string passed to process_csv_job: {job_id_str}")
         return f"Invalid job ID: {job_id_str}"
 
+    job_context_token = job_id_context.set(str(job_uuid))
+    request_context_token = request_id_context.set("unknown")
+    task_started_at = time.perf_counter()
+    accumulated_duration = 0.0
+    llm_call_latencies = []
+    llm_failure_count = 0
+    logger.info("Starting background processing")
     db: Session = SessionLocal()
     try:
         job = db.query(Job).filter(Job.id == job_uuid).with_for_update().first()
@@ -46,8 +52,14 @@ def process_csv_job(self, job_id_str: str) -> str:
             logger.error(f"Job {job_id_str} not found in database.")
             return f"Job {job_id_str} not found."
 
+        request_id_context.set(job.request_id or "unknown")
+
         if job.status == "completed":
             return f"Job {job.id} was already processed successfully."
+
+        accumulated_duration = job.duration_seconds or 0.0
+        llm_call_latencies = list(job.llm_call_latencies or [])
+        llm_failure_count = job.llm_failure_count or 0
 
         job.status = "processing"
         job.progress = "10%"
@@ -62,6 +74,7 @@ def process_csv_job(self, job_id_str: str) -> str:
             job.progress = "100%"
             job.error_message = error_msg
             job.completed_at = datetime.now(timezone.utc)
+            job.duration_seconds = accumulated_duration + time.perf_counter() - task_started_at
             db.commit()
             return error_msg
 
@@ -86,6 +99,7 @@ def process_csv_job(self, job_id_str: str) -> str:
             job.progress = "100%"
             job.error_message = error_msg
             job.completed_at = datetime.now(timezone.utc)
+            job.duration_seconds = accumulated_duration + time.perf_counter() - task_started_at
             db.commit()
             return error_msg
 
@@ -115,9 +129,18 @@ def process_csv_job(self, job_id_str: str) -> str:
         for i in range(0, len(to_classify), batch_size):
             batch = to_classify[i : i + batch_size]
             logger.info(f"Processing LLM classification batch of size {len(batch)} for job: {job.id}")
-            results = classify_categories_batch(batch)
+            llm_started_at = time.perf_counter()
+            try:
+                results = classify_categories_batch(batch)
+            except RetryableLLMError:
+                llm_failure_count += 1
+                raise
+            finally:
+                llm_call_latencies.append(time.perf_counter() - llm_started_at)
             
             for item_id, category, raw_resp, is_failed_llm in results:
+                if is_failed_llm:
+                    llm_failure_count += 1
                 target_row = id_to_row.get(item_id)
                 if target_row:
                     target_row["category"] = category
@@ -177,7 +200,14 @@ def process_csv_job(self, job_id_str: str) -> str:
         job.progress = "90%"
         db.commit()
         
-        summary_result = generate_job_summary(stats_summary, cleaned_rows, anomaly_count)
+        llm_started_at = time.perf_counter()
+        try:
+            summary_result = generate_job_summary(stats_summary, cleaned_rows, anomaly_count)
+        except RetryableLLMError:
+            llm_failure_count += 1
+            raise
+        finally:
+            llm_call_latencies.append(time.perf_counter() - llm_started_at)
         risk_level = summary_result.get("risk_level", "low").lower()
         if risk_level not in ["low", "medium", "high"]:
             risk_level = "low"
@@ -223,6 +253,10 @@ def process_csv_job(self, job_id_str: str) -> str:
         db.query(Transaction).filter(Transaction.job_id == job.id).delete(synchronize_session=False)
         db.query(JobSummary).filter(JobSummary.job_id == job.id).delete(synchronize_session=False)
 
+        job.duration_seconds = accumulated_duration + time.perf_counter() - task_started_at
+        job.llm_call_latencies = llm_call_latencies
+        job.llm_failure_count = llm_failure_count
+
         # Single atomic transaction
         db.add_all(db_transactions)
         db.add(job_summary)
@@ -237,14 +271,17 @@ def process_csv_job(self, job_id_str: str) -> str:
     except RetryableLLMError as e:
         logger.warning("Retryable LLM failure for job %s: %s", job_id_str, e)
         db.rollback()
-        if self.request.retries >= self.max_retries:
-            job = db.query(Job).filter(Job.id == job_uuid).first()
-            if job:
+        job = db.query(Job).filter(Job.id == job_uuid).first()
+        if job:
+            job.llm_call_latencies = llm_call_latencies
+            job.llm_failure_count = llm_failure_count
+            job.duration_seconds = accumulated_duration + time.perf_counter() - task_started_at
+            if self.request.retries >= self.max_retries:
                 job.status = "failed"
                 job.progress = "100%"
                 job.error_message = f"LLM retries exhausted: {e}"
                 job.completed_at = datetime.now(timezone.utc)
-                db.commit()
+            db.commit()
         raise
     except Exception as e:
         logger.error(f"Fatal error processing job {job_id_str}: {e}", exc_info=True)
@@ -256,6 +293,9 @@ def process_csv_job(self, job_id_str: str) -> str:
                 job.progress = "100%"
                 job.error_message = f"Fatal system error: {str(e)}"
                 job.completed_at = datetime.now(timezone.utc)
+                job.llm_call_latencies = llm_call_latencies
+                job.llm_failure_count = llm_failure_count
+                job.duration_seconds = accumulated_duration + time.perf_counter() - task_started_at
                 db.commit()
         except Exception as db_err:
             logger.error(f"Could not update status to failed: {db_err}", exc_info=True)
@@ -263,3 +303,5 @@ def process_csv_job(self, job_id_str: str) -> str:
 
     finally:
         db.close()
+        job_id_context.reset(job_context_token)
+        request_id_context.reset(request_context_token)

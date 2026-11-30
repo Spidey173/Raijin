@@ -14,6 +14,54 @@ def test_health_check(client):
     assert response.status_code == 200
     assert response.json() == {"status": "healthy", "service": "raijin-api"}
 
+def test_request_id_is_returned(client):
+    response = client.get("/health", headers={"X-Request-ID": "request-test-123"})
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] == "request-test-123"
+
+def test_readiness_checks_database_and_redis(unauthenticated_client, monkeypatch):
+    class RedisStub:
+        def ping(self):
+            return True
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *args, **kwargs: RedisStub())
+    response = unauthenticated_client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "checks": {"database": "ok", "redis": "ok"}}
+
+def test_metrics_endpoint_exposes_pipeline_metrics(client, db):
+    job_id = uuid4()
+    job = Job(
+        id=job_id,
+        filename="metrics.csv",
+        status="completed",
+        duration_seconds=2.5,
+        llm_call_latencies=[0.2, 0.3],
+        llm_failure_count=1,
+    )
+    summary = JobSummary(
+        job_id=job_id,
+        total_spend_inr=0,
+        total_spend_usd=0,
+        top_merchants=[],
+        anomaly_count=3,
+        narrative="metrics test",
+        risk_level="medium",
+    )
+    db.add_all([job, summary])
+    db.commit()
+
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "raijin_jobs_by_status" in response.text
+    assert "raijin_job_duration_seconds" in response.text
+    assert "raijin_anomalies_detected_total 3.0" in response.text
+    assert "raijin_llm_call_latency_seconds" in response.text
+    assert "raijin_llm_failures_total 1.0" in response.text
+
 def test_upload_csv(client, mock_celery_delay):
     csv_data = b"txn_id,date,merchant,amount,currency,status,category,account_id\nTXN1,2024-01-01,Amazon,10.00,USD,success,,ACC1\n"
     response = client.post(

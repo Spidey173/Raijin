@@ -35,3 +35,9 @@
 **Decision:** Workers acknowledge after completion, reject work lost with the worker, apply bounded exponential backoff with jitter to retryable LLM failures, and replace transaction/summary rows in the final transaction. A completed job is a no-op on redelivery.
 
 **Tradeoff:** Provider calls can repeat after transient failures. The final result remains idempotent for a job ID.
+
+## ADR 007: Operational metrics use persisted job measurements
+
+**Decision:** `/metrics` derives job status counts, durations, anomaly totals, and LLM latency/failure samples from PostgreSQL. Request and job IDs are included in JSON log records, and `/ready` checks PostgreSQL and Redis.
+
+**Tradeoff:** Scrapes stay consistent across API replicas and survive process restarts, while each scrape reads persisted job measurements and its database cost grows with job history.

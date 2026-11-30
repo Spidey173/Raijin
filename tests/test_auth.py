@@ -47,7 +47,7 @@ def test_wrong_password_rejected(unauthenticated_client):
 
 def test_legacy_token_route_requires_credentials(unauthenticated_client):
     response = unauthenticated_client.post("/auth/token", json={"user_id": "attacker"})
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == 422
 
 
 def test_get_me_with_valid_jwt(unauthenticated_client):
