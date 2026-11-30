@@ -125,19 +125,6 @@ The short ADRs live in [docs/DECISIONS.md](docs/DECISIONS.md).
 - There is no refresh-token lifecycle or token revocation store.
 - `/metrics` reconstructs measurements from PostgreSQL on each scrape, so scrape cost grows with job history.
 
-## Demo capture placeholder
-
-> **Demo placeholder:** Embed `docs/assets/raijin-demo.gif` or add Swagger UI and sample-output screenshots here after capture.
-
-Capture a 20–30 second GIF or two screenshots that show:
-
-1. Swagger UI at `/docs` with registration/login and the bearer-token authorization control. Hide the token and password.
-2. Uploading `transactions.csv` and receiving HTTP 201 with a job ID.
-3. The status changing to `completed`, with 95 raw rows, 85 clean rows, 10 dropped duplicates, and 10 anomalies.
-4. A paginated result page, an anomaly entry with its rule/reason, and `/metrics` with job and anomaly series.
-
-Keep `.env`, credentials, JWTs, and provider keys out of the capture.
-
 ## Quality and Measurements
 
 - `pytest -v`: **73 tests collected**. CI runs the suite on Python 3.11 and 3.12 against a PostgreSQL 16 service and fails below 85% app coverage.
